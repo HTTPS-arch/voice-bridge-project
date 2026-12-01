@@ -1,76 +1,65 @@
+"""
+VoiceBridge entry point.
+
+Run:  python main.py
+
+Starts the LiveKit agent in the background (its technical logs go to
+agent.log) and runs the call controller in this window:
+incoming calls, Enter to answer / hang up, and the live conversation.
+"""
+import asyncio
+import os
+import subprocess
+import sys
 import time
-from speech_to_text import speech_to_text
-from translator import translate_text
-from text_to_speech import speak_text
-from config import LANGUAGES, DEFAULT_TARGET_LANG_KEY, DEFAULT_VOICE_GENDER
+
+import calls  # the call controller
+
+LOG_FILE = "agent.log"
+
+
+def wait_until_registered(proc, timeout=180) -> bool:
+    start = time.time()
+    while time.time() - start < timeout:
+        if proc.poll() is not None:  # the agent crashed while starting
+            return False
+        try:
+            with open(LOG_FILE, encoding="utf-8", errors="ignore") as f:
+                if "registered worker" in f.read():
+                    return True
+        except FileNotFoundError:
+            pass
+        time.sleep(1)
+    return False
+
 
 def main():
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+    log = open(LOG_FILE, "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [sys.executable, "agent.py", "dev"],
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        env=env,
+    )
+    try:
+        print("Starting VoiceBridge (loading speech and translation models, ~40 s)...")
+        if not wait_until_registered(proc):
+            print(f"The agent did not start. Check {LOG_FILE} for the error.")
+            return
+        print("Agent ready.\n")
+        asyncio.run(calls.main())
+    except KeyboardInterrupt:
+        print("\nStopping VoiceBridge...")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log.close()
 
-    print("=" * 60)
-    print("VOICEBRIDGE PROJECT")
-    print("=" * 60)
-
-    # ----------------------------
-    # No manual prompts - using config defaults.
-    # A live call pipeline won't have anyone typing menu choices,
-    # so testing should reflect that from the start.
-    # To change defaults, edit DEFAULT_TARGET_LANG_KEY and
-    # DEFAULT_VOICE_GENDER in config.py.
-    # ----------------------------
-    target_lang = LANGUAGES[DEFAULT_TARGET_LANG_KEY]["code"]
-    target_lang_name = LANGUAGES[DEFAULT_TARGET_LANG_KEY]["name"]
-    gender = DEFAULT_VOICE_GENDER
-
-    print(f"\nTarget language : {target_lang_name}")
-    print(f"Voice           : {gender}")
-
-    # ----------------------------
-    # Start total pipeline timer
-    # ----------------------------
-    pipeline_start = time.time()
-
-    # Step 1: Speech to Text
-    recognized_text, speech_accuracy, capture_time, transcription_time = speech_to_text()
-
-    # Step 2: Translate
-    translated_text, translation_time = translate_text(recognized_text, target_lang)
-
-    print("\n" + "=" * 60)
-    print("FINAL OUTPUT")
-    print("=" * 60)
-
-    print(f"\nRecognized Text : {recognized_text}")
-    print(f"Translated Text : {translated_text}")
-
-    # Step 3: Text to Speech
-    tts_time = speak_text(translated_text, gender=gender)
-
-    # ----------------------------
-    # Total pipeline time
-    # ----------------------------
-    # processing_only_time = pure computation time (STT transcription +
-    # translation + TTS generation). This is the real performance metric.
-    #
-    # capture_time is reported separately since it reflects how long the
-    # speaker talked, not system performance.
-    #
-    # total_pipeline_time is the full wall-clock time including audio
-    # capture, useful for understanding real end-to-end latency in an
-    # actual call scenario.
-    total_pipeline_time = time.time() - pipeline_start
-    processing_only_time = transcription_time + translation_time + tts_time
-
-    print("\n" + "=" * 60)
-    print("PERFORMANCE METRICS")
-    print("=" * 60)
-    print(f"\nSpeech Recognition Accuracy    : {speech_accuracy}")
-    print(f"\nAudio Capture Duration         : {capture_time:.3f} seconds  (depends on speaker, not a performance metric)")
-    print(f"Transcription Processing Time  : {transcription_time:.3f} seconds")
-    print(f"Translation Time               : {translation_time:.3f} seconds")
-    print(f"Text-to-Speech Generation Time : {tts_time:.3f} seconds")
-    print(f"{'-' * 50}")
-    print(f"Processing Time (Trans+TTS+STT proc) : {processing_only_time:.3f} seconds")
-    print(f"Total Pipeline Time (incl. audio capture) : {total_pipeline_time:.3f} seconds")
 
 if __name__ == "__main__":
     main()
